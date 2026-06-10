@@ -1,0 +1,117 @@
+"""
+    MusicLib
+
+Low-level Julia bindings to MUSIC (Oliver Hahn's cosmological initial-conditions
+generator, the `music20` branch) through its C-ABI shared library
+`libmusic_capi.dylib` (built from `music/src/music_capi.{hh,cc}` +
+`music/deps/build_music_darwin.sh`).
+
+Structurally mirrors `ArepoLib` / `RamsesLib`: a `CodeBridge.Bridge` over one
+`LazyLib` (path via `ENV["MUSIC_LIB"]` or a sibling `music/build` default), the
+`@xcall` macro for the (single, file-driven) entry point, and a `serve()` worker
+loop for the subprocess transport — so MUSIC slots into the EnzoNG.jl unified
+multi-code framework exactly the way Enzo/RAMSES/Arepo do.
+
+Unlike the solver codes, MUSIC is a **one-shot IC generator**, not a stepped
+simulation: the bridge surface is essentially [`music_generate`](@ref), which runs
+the full MUSIC pipeline on a config file in-process and lets the selected output
+plugin write each target code's native IC files (`enzo`, `grafic2` for RAMSES,
+`arepo`). The higher-level [`MusicSpec`](@ref) + [`generate`](@ref) capture a
+cosmological (zoom-in) IC as a typed Julia value and write the MUSIC config for
+you — this is the "problem setup" entry for cosmological ICs.
+
+MUSIC links FFTW/GSL/HDF5/libomp but, unlike the MPI Enzo, hosts cleanly inside
+the Julia process, so the default `:local` (in-process `ccall`) backend works;
+the `:remote` worker is available for running several codes in one session.
+
+Build the library with (from a sibling `music` checkout):
+
+    bash music/deps/build_music_darwin.sh        # → music/build/libmusic_capi.dylib
+
+or run `Pkg.build("MusicLib")`, which does this best-effort.
+"""
+module MusicLib
+
+using Libdl
+using CodeBridge
+using CodeBridge: @xcall
+
+export MusicSpec, generate, write_config, available, libpath,
+       real_bytes, check_precision, last_error, version
+
+# ── Runtime library location + lazy dlopen (CodeBridge.LazyLib) ───────────────
+
+"Shared-library file name for this platform."
+libname() = Sys.isapple() ? "libmusic_capi.dylib" : "libmusic_capi.so"
+
+# ── the bridge declaration: one lib, one contract ────────────────────────────
+const BRIDGE = CodeBridge.Bridge(:music, @__MODULE__;
+    libs = Dict(:capi => CodeBridge.LazyLib(
+        env = "MUSIC_LIB",
+        # @__DIR__ = Music.jl/lib/MusicLib/src → up 4 → Projects/, then music/build/<lib>
+        default = normpath(joinpath(@__DIR__, "..", "..", "..", "..", "music", "build", libname())),
+        hint = "Build it with `bash music/deps/build_music_darwin.sh`, or set ENV[\"MUSIC_LIB\"].")),
+    manifest_files = [joinpath(@__DIR__, "MusicLib.jl")],
+    contract_seed = "music-bridge-contract-v1")
+
+"Absolute path to the MUSIC C-ABI shared library (`ENV[\"MUSIC_LIB\"]` or sibling default)."
+libpath() = CodeBridge.libpath(BRIDGE)
+
+"True when the MUSIC shared library exists on disk."
+available() = CodeBridge.available(BRIDGE)
+
+# ── C-ABI surface (see music/src/music_capi.hh) ──────────────────────────────
+
+"""
+    music_generate(conffile::AbstractString) -> Int
+
+Run the full MUSIC IC pipeline on the config file at `conffile`. The output
+format/filename come from the config's `[output]` section. Returns 0 on success,
+non-zero on failure (then [`last_error`](@ref) carries the message). This is the
+one worker-marshallable entry (Cstring in, Cint out).
+"""
+music_generate(conffile::AbstractString) =
+    @xcall(:music_generate, Cint, (Cstring,), conffile)
+
+"Human-readable message for the most recent failed [`music_generate`](@ref) (local diagnostics)."
+last_error() = unsafe_string(@xcall(:music_last_error, Cstring, ()))
+
+"MUSIC code version string."
+version() = unsafe_string(@xcall(:music_version, Cstring, ()))
+
+"""
+    real_bytes() -> Int
+
+Bytes per MUSIC `real_t` (8 = double, the build default). The contract check
+[`check_precision`](@ref) asserts this matches what the bindings assume.
+"""
+real_bytes() = Int(@xcall(:music_real_bytes, Cint, ()))
+
+"""
+    check_precision(; expect=8)
+
+Assert the loaded MUSIC library's `real_t` size matches `expect` (default 8 =
+double). Raises with a build hint on mismatch. Returns the measured byte count.
+"""
+function check_precision(; expect::Integer = 8)
+    nb = real_bytes()
+    nb == expect || error("MUSIC built with $(nb)-byte real_t; MusicLib assumes $expect. " *
+                          "Rebuild with -DCODE_PRECISION=DOUBLE or set `expect`.")
+    return nb
+end
+
+include("ic.jl")
+
+# ── worker loop (subprocess transport, for multi-code sessions) ──────────────
+"""
+    serve(; cin=stdin, cout=stdout, shm=ARGS[1])
+
+CodeBridge reference worker loop for the MUSIC bridge: spawn
+`julia -e 'using MusicLib; MusicLib.serve()' <shm>` and drive it from a client via
+`CodeBridge.connect_worker!`. MUSIC also runs fine in-process (`:local`); the
+worker mainly matters when MUSIC shares a session with the solver codes.
+"""
+serve(; cin::IO = stdin, cout::IO = stdout, shm::AbstractString = ARGS[1]) =
+    CodeBridge.serve(BRIDGE; cin = cin, cout = cout, shm = shm)
+
+end # module
