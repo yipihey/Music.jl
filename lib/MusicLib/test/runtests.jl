@@ -36,6 +36,37 @@ const ML = MusicLib
         rm(p; force = true)
     end
 
+    @testset "MUSIC white-noise files" begin
+        field = reshape(Float64.(1:24), 2, 3, 4) ./ 10
+        p = tempname() * ".bin"
+        ML.write_music_noise(p, field; seed = 7)
+        r = ML.read_music_noise(p)
+        @test r.seed == 7
+        @test r.precision === Float64
+        @test r.field == field
+        rm(p; force = true)
+
+        ML.write_music_noise(p, field; seed = 8, precision = Float32)
+        r32 = ML.read_music_noise(p)
+        @test r32.seed == 8
+        @test r32.precision === Float32
+        @test r32.field ≈ field rtol = 1e-6
+        @test ML.mirror_noise(field) == -field
+        rm(p; force = true)
+
+        spec = MusicSpec(boxlength = 20.0, levelmin = 5, noise_files = Dict(5 => "/tmp/wn.bin"))
+        ML.write_config(spec, p)
+        @test occursin("seed[5]      = /tmp/wn.bin", read(p, String))
+        rm(p; force = true)
+
+        kspec = MusicSpec(boxlength = 20.0, levelmin = 5, poisson_solver = :ka_poisson)
+        ML.write_config(kspec, p)
+        sk = read(p, String)
+        @test occursin("solver       = ka_poisson", sk)
+        @test occursin("kspace       = no", sk)
+        rm(p; force = true)
+    end
+
     @testset "format mapping" begin
         @test ML._output_format(:enzo) == "enzo"
         @test ML._output_format(:ramses) == "grafic2"
@@ -43,6 +74,11 @@ const ML = MusicLib
         @test ML._output_format(:arepo) == "arepo"
         @test ML._output_format(:gadget2) == "gadget2"
         @test_throws ErrorException ML._output_format(:bogus)
+        @test ML._poisson_solver(:auto) == ""
+        @test ML._poisson_solver(:multigrid) == "mg_poisson"
+        @test ML._poisson_solver(:fft) == "fft_poisson"
+        @test ML._poisson_solver(:ka_poisson) == "ka_poisson"
+        @test_throws ErrorException ML._poisson_solver(:bogus)
     end
 
     # ── live library: in-process generation (gated) ─────────────────────────
@@ -53,6 +89,17 @@ const ML = MusicLib
             @test ML.real_bytes() == 8            # DOUBLE build
             @test ML.check_precision() == 8
             @test !isempty(ML.version())
+        end
+
+        @testset "ka_poisson native seam" begin
+            spec = MusicSpec(boxlength = 20.0, zstart = 50.0, levelmin = 5, levelmax = 5,
+                             format = :enzo, filename = "ic_ka",
+                             poisson_solver = :ka_poisson)
+            workdir = mktempdir()
+            r = ML.generate(spec; workdir, check = false)
+            log = read(joinpath(workdir, "music.conf_log.txt"), String)
+            @test occursin("ka_poisson", log)
+            @test occursin("KernelAbstractions", log)
         end
 
         @testset "generate Enzo unigrid IC (in-process)" begin
@@ -67,6 +114,28 @@ const ML = MusicLib
                 @test isfile(joinpath(r.output, f))
             end
             # displacement files are the expected size: 32^3 doubles + Fortran record markers
+            @test filesize(joinpath(r.output, "ParticleDisplacements_x")) > 32^3 * 8
+        end
+
+        @testset "generate Enzo IC from explicit noise file" begin
+            workdir = mktempdir()
+            nx = 32
+            field = Array{Float64}(undef, nx, nx, nx)
+            @inbounds for k in 1:nx, j in 1:nx, i in 1:nx
+                field[i, j, k] = sin(0.17 * i + 0.23 * j + 0.31 * k) +
+                                 cos(0.11 * i - 0.19 * j + 0.07 * k)
+            end
+            field .-= sum(field) / length(field)
+            field ./= sqrt(sum(abs2, field) / length(field))
+            noise = joinpath(workdir, "noise_005.bin")
+            ML.write_music_noise(noise, field; seed = 5)
+            spec = MusicSpec(boxlength = 20.0, zstart = 50.0, levelmin = 5, levelmax = 5,
+                             format = :enzo, filename = "ic_noise",
+                             noise_files = Dict(5 => noise))
+            r = ML.generate(spec; workdir)
+            @test r.rc == 0
+            @test occursin("seed[5]      = $noise", read(r.config, String))
+            @test isfile(joinpath(r.output, "ParticleDisplacements_x"))
             @test filesize(joinpath(r.output, "ParticleDisplacements_x")) > 32^3 * 8
         end
 

@@ -16,8 +16,9 @@ Enzo (`CosmologySimulation` files), RAMSES (GRAFIC2 + namelist), and Arepo
 lib/MusicLib/            the Julia wrapper package (mirrors ArepoLib / RamsesLib)
   src/MusicLib.jl        CodeBridge Bridge(:music) + @xcall surface + serve()
   src/ic.jl              MusicSpec + write_config + generate (the IC problem setup)
+  src/noise.jl           MUSIC white-noise file writer/reader + phase mirror
   deps/build.jl          best-effort native build (runs music/deps/build_music_darwin.sh)
-  test/runtests.jl       config-writer + in-process generation (Enzo/RAMSES/Arepo)
+  test/runtests.jl       config/noise round-trips + in-process generation gates
 ```
 
 ## Build
@@ -53,3 +54,29 @@ generate(zspec)
 generate(MusicSpec(boxlength = 20.0, levelmin = 6, format = :arepo,
                    filename = "ics.hdf5"))
 ```
+
+## Shared white-noise phases
+
+MUSIC can be forced to consume a specific real-space white-noise realization by
+using a file path in `seed[level]`. MusicLib exposes that path through
+`MusicSpec.noise_files`, with helpers for fixed and paired IC campaigns:
+
+```julia
+using MusicLib
+
+field = randn(32, 32, 32)
+field .-= sum(field) / length(field)
+field ./= sqrt(sum(abs2, field) / length(field))
+
+write_music_noise("noise_005.bin", field; seed = 5)
+write_music_noise("noise_005_mirror.bin", mirror_noise(field); seed = 5)
+
+spec = MusicSpec(boxlength = 20.0, zstart = 50.0,
+                 levelmin = 5, levelmax = 5,
+                 format = :enzo, filename = "ic_fixed",
+                 noise_files = Dict(5 => abspath("noise_005.bin")))
+generate(spec)
+```
+
+`read_music_noise` is provided for round-trip inspection; the live test suite
+also feeds a generated `32^3` noise file through MUSIC and verifies Enzo output.

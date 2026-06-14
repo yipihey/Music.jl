@@ -24,6 +24,10 @@ Fields (all keyword, with cosmology defaulting to a Planck-ish ΛCDM):
 - `Omega_m, Omega_L, Omega_b, H0, sigma_8, nspec` — cosmology
 - `transfer` — transfer-function plugin (`"eisenstein"` built-in; `"camb"`/`"class"` need files/CLASS)
 - `seed` — white-noise seed (applied per noise level)
+- `noise_files` — optional map `level => path`; when present, MUSIC reads the
+  white-noise field for that level from the file instead of drawing from `seed`
+- `poisson_solver` — Poisson backend selector (`:auto`, `:multigrid`, `:fft`, or
+  `:ka_poisson` for the KernelAbstractions seam)
 - `baryons`, `use_2LPT` — physics switches
 - `ref_center`, `ref_extent` — zoom region centre and half-extent (box fractions; ignored if unigrid)
 - `padding`, `overlap`, `align_top` — zoom grid construction knobs
@@ -43,6 +47,8 @@ Base.@kwdef struct MusicSpec
     nspec::Float64                = 0.9667
     transfer::String              = "eisenstein"
     seed::Int                     = 12345
+    noise_files::Dict{Int,String} = Dict{Int,String}()
+    poisson_solver::Symbol        = :auto
     baryons::Bool                 = false
     use_2LPT::Bool                = false
     ref_center::NTuple{3,Float64} = (0.5, 0.5, 0.5)
@@ -61,6 +67,15 @@ function _output_format(fmt::Symbol)
     fmt === :arepo                      && return "arepo"
     fmt === :gadget2                    && return "gadget2"
     error("MusicSpec: unsupported output format $(fmt) (use :enzo, :ramses/:grafic2, :arepo, :gadget2)")
+end
+
+"Map a MusicSpec.poisson_solver symbol to the native MUSIC plugin name."
+function _poisson_solver(solver::Symbol)
+    solver === :auto       && return ""
+    solver === :multigrid  && return "mg_poisson"
+    solver === :fft        && return "fft_poisson"
+    solver === :ka_poisson && return "ka_poisson"
+    error("MusicSpec: unsupported poisson_solver $(solver) (use :auto, :multigrid, :fft, or :ka_poisson)")
 end
 
 """
@@ -104,7 +119,11 @@ function write_config(spec::MusicSpec, path::AbstractString; filename::AbstractS
         println(io, "[random]")
         # one seed per noise level over the full range MUSIC may draw on
         for L in spec.levelmin:max(spec.levelmax, spec.levelmin_TF)
-            println(io, "seed[", L, "]      = ", spec.seed)
+            if haskey(spec.noise_files, L)
+                println(io, "seed[", L, "]      = ", spec.noise_files[L])
+            else
+                println(io, "seed[", L, "]      = ", spec.seed)
+            end
         end
         println(io)
         println(io, "[output]")
@@ -113,6 +132,10 @@ function write_config(spec::MusicSpec, path::AbstractString; filename::AbstractS
         fmt == "grafic2" && println(io, "ramses_nml   = yes")
         println(io)
         println(io, "[poisson]")
+        psolver = _poisson_solver(spec.poisson_solver)
+        !isempty(psolver) && println(io, "solver       = ", psolver)
+        spec.poisson_solver === :fft && println(io, "kspace       = yes")
+        spec.poisson_solver in (:multigrid, :ka_poisson) && println(io, "kspace       = no")
         println(io, "accuracy     = 1e-5")
         println(io, "pre_smooth   = 3")
         println(io, "post_smooth  = 3")

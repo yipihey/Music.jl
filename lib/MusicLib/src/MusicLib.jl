@@ -37,7 +37,8 @@ using CodeBridge
 using CodeBridge: @xcall
 
 export MusicSpec, generate, write_config, available, libpath,
-       real_bytes, check_precision, last_error, version
+       real_bytes, check_precision, last_error, version,
+       write_music_noise, read_music_noise, mirror_noise
 
 # ── Runtime library location + lazy dlopen (CodeBridge.LazyLib) ───────────────
 
@@ -101,6 +102,7 @@ function check_precision(; expect::Integer = 8)
 end
 
 include("ic.jl")
+include("noise.jl")
 
 # ── worker loop (subprocess transport, for multi-code sessions) ──────────────
 """
