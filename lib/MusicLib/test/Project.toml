@@ -5,4 +5,4 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [sources]
 MusicLib = {path = ".."}
-CodeBridge = {path = "../../../../enzo-dev/EnzoNG.jl/lib/CodeBridge"}
+CodeBridge = {path = "../../../../Vespa.jl/lib/CodeBridge"}
