@@ -38,7 +38,9 @@ using CodeBridge: @xcall
 
 export MusicSpec, generate, write_config, available, libpath,
        real_bytes, check_precision, last_error, version,
-       write_music_noise, read_music_noise, mirror_noise
+       write_music_noise, read_music_noise, mirror_noise,
+       zoom_plan, region_bbox_dims, staggered_padding, effective_padding,
+       default_threads, set_threads!
 
 # ── Runtime library location + lazy dlopen (CodeBridge.LazyLib) ───────────────
 
