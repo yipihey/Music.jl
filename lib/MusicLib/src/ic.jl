@@ -28,17 +28,34 @@ Fields (all keyword, with cosmology defaulting to a Planck-ish ΛCDM):
   hand-fed `camb_file` is deliberately NOT a first-class option here: its column
   convention is easy to mismatch (a wrong `v_cdm`-vs-`d_cdm` scaling silently
   mis-normalizes the field ~2×), the exact "parameter-file mismatch" this front-end exists to avoid.
+- `sigma_8` / `A_s` — power-spectrum normalisation: give EXACTLY ONE (set the other to
+  `nothing`). `A_s` (primordial amplitude at pivot `k_p` [1/Mpc]) is MUSIC2's CLASS-style
+  normalisation; `sigma_8` (default) normalises the linear P(k) at z=0.
+- `w_0`, `w_a` — CPL dark-energy equation of state (default ΛCDM −1, 0)
+- `m_nu` — three neutrino masses [eV], `N_ur` — massless species, `YHe` — helium
+  fraction. `nothing` = MUSIC2's built-in default (m_ν = (0.06,0,0) eV, N_ur = 2.046,
+  YHe = 0.2454); note MUSIC2 subtracts Ω_ν,massive from Ω_cdm.
+  Use [`music_cosmology`](@ref) to splat one of MUSIC2's Planck-2018 parameter sets.
 - `Tcmb` — CMB temperature [K]; sets Ω_r = Ω_γ+Ω_ν,massless internally
 - `zero_radiation` — if `false` (default), radiation is kept in H(a) and the growth /
   back-scaling is radiation-aware (correct at high z; negligible at low z). Set `true`
   to reproduce the monofonIC default (radiation dropped) for codes that need it.
 - `ztarget` — back-scaling target redshift (default 0): the field is generated so a
   matter-growth N-body run reproduces the linear field at `ztarget`.
+- `rng` — white-noise generator: `:music` (default; MUSIC's hierarchical per-level
+  RNG, seeded by `seed`/`noise_files`) or `:panphasia` (Jenkins' PANPHASIA: a published,
+  code-independent phase field addressed by `panphasia_descriptor`; needs a library
+  built with PANPHASIA — see [`features`](@ref)). With `:panphasia` the per-level
+  `seed`s and `noise_files` are not used.
+- `panphasia_descriptor` — e.g. `"[Panph1,L16,(31250,23438,39063),S12,CH1050187043,EAGLE_L0100_VOL1]"`
+  (the EAGLE volume); build a fresh one with [`panphasia_descriptor`](@ref).
+- `coarse_ngenic` — `:music` RNG only: draw the coarse (levelmin) white noise with the
+  N-GenIC generator (reproduces N-GenIC/Gadget phases for the same seed)
+- `grafic_sign` — `:music` RNG only: flip the sign convention of white-noise files to grafic's
 - `seed` — white-noise seed (applied per noise level)
 - `noise_files` — optional map `level => path`; when present, MUSIC reads the
   white-noise field for that level from the file instead of drawing from `seed`
-- `poisson_solver` — Poisson backend selector (`:auto`, `:multigrid`, `:fft`, or
-  `:ka_poisson` for the KernelAbstractions seam)
+- `poisson_solver` — Poisson backend selector (`:auto`, `:multigrid`, `:fft`)
 - `baryons`, `use_2LPT` — physics switches
 - `region` — zoom-region shape: `:box` (default; `ref_center`/`ref_extent`),
   `:convex_hull`/`:ellipsoid`/`:multibox` (fit a Lagrangian point cloud, see
@@ -59,7 +76,9 @@ Fields (all keyword, with cosmology defaulting to a Planck-ish ΛCDM):
   ratio lands in `[growth_factor, 2]`: each intermediate grid is "significantly larger"
   than its child (≥ `growth_factor`) yet never exceeds 2× (bounded memory). Needs
   `region_point_file` (or `ref_extent`) to size the finest region. Default `0.0` = off.
-- `format`, `filename` — output plugin + output name
+- `format`, `filename` — output plugin + output name. Formats: `:enzo`, `:ramses`/`:grafic2`,
+  `:arepo`, `:swift`, `:gadget2`, `:gadget2_2c`, `:tipsy`, `:gamer2`, `:generic`
+- `parfilename` — `:gamer2` only: the particle IC file name (default `"PAR_IC"`)
 
 Use [`zoom_plan`](@ref) to preview the per-level grid dims / ratios / memory before generating.
 """
@@ -73,12 +92,23 @@ Base.@kwdef struct MusicSpec
     Omega_L::Float64              = 0.6901
     Omega_b::Float64              = 0.0488
     H0::Float64                   = 67.74
-    sigma_8::Float64              = 0.8159
+    sigma_8::Union{Nothing,Float64} = 0.8159
+    A_s::Union{Nothing,Float64}   = nothing
+    k_p::Float64                  = 0.05
     nspec::Float64                = 0.9667
+    w_0::Float64                  = -1.0
+    w_a::Float64                  = 0.0
+    m_nu::Union{Nothing,NTuple{3,Float64}} = nothing
+    N_ur::Union{Nothing,Float64}  = nothing
+    YHe::Union{Nothing,Float64}   = nothing
     transfer::String              = "eisenstein"
     Tcmb::Float64                 = 2.7255
     zero_radiation::Bool          = false
     ztarget::Float64              = 0.0
+    rng::Symbol                   = :music
+    panphasia_descriptor::String  = ""
+    coarse_ngenic::Bool           = false
+    grafic_sign::Bool             = false
     seed::Int                     = 12345
     noise_files::Dict{Int,String} = Dict{Int,String}()
     poisson_solver::Symbol        = :auto
@@ -96,6 +126,7 @@ Base.@kwdef struct MusicSpec
     align_top::Bool               = false
     format::Symbol                = :enzo
     filename::String              = "ics"
+    parfilename::String           = "PAR_IC"
 end
 
 "Map a MusicSpec.region symbol to the MUSIC region-generator plugin name."
@@ -116,7 +147,13 @@ function _output_format(fmt::Symbol)
     (fmt === :ramses || fmt === :grafic2) && return "grafic2"
     fmt === :arepo                      && return "arepo"
     fmt === :gadget2                    && return "gadget2"
-    error("MusicSpec: unsupported output format $(fmt) (use :enzo, :ramses/:grafic2, :arepo, :gadget2)")
+    fmt === :gadget2_2c                 && return "gadget2_2c"
+    fmt === :swift                      && return "swift"
+    fmt === :tipsy                      && return "tipsy"
+    fmt === :gamer2                     && return "gamer2"
+    fmt === :generic                    && return "generic"
+    error("MusicSpec: unsupported output format $(fmt) (use :enzo, :ramses/:grafic2, :arepo, " *
+          ":swift, :gadget2, :gadget2_2c, :tipsy, :gamer2, :generic)")
 end
 
 "Map a MusicSpec.poisson_solver symbol to the native MUSIC plugin name."
@@ -124,8 +161,111 @@ function _poisson_solver(solver::Symbol)
     solver === :auto       && return ""
     solver === :multigrid  && return "mg_poisson"
     solver === :fft        && return "fft_poisson"
-    solver === :ka_poisson && return "ka_poisson"
-    error("MusicSpec: unsupported poisson_solver $(solver) (use :auto, :multigrid, :fft, or :ka_poisson)")
+    solver === :ka_poisson &&
+        error("MusicSpec: poisson_solver = :ka_poisson was never implemented in MUSIC " *
+              "(no such plugin); use :auto, :multigrid or :fft")
+    error("MusicSpec: unsupported poisson_solver $(solver) (use :auto, :multigrid, :fft)")
+end
+
+# ── MUSIC2 features: cosmology presets, PANPHASIA, validation ────────────────
+
+# MUSIC2's built-in Planck-2018 baselines (src/cosmology_parameters.cc), mirrored here
+# so `write_config` always emits EXPLICIT values: MUSIC2's own `ParameterSet` key only
+# fills its internal cosmology map, while main.cc and the output plugins still read
+# Omega_m/Omega_b/Omega_L/H0 straight from the config — a ParameterSet-only config
+# fails (or mixes cosmologies). Keep these in sync with the C++ table.
+const _MUSIC2_PARAMETER_SETS = Dict(
+    "Planck2018EE"        => (h = 0.67321, Omega_m = 0.3158, Omega_b = 0.04938898,  n_s = 0.96605, A_s = 2.1005e-9, YHe = 0.245401),
+    "Planck2018EE+BAO"    => (h = 0.67702, Omega_m = 0.3106, Omega_b = 0.04897284,  n_s = 0.96824, A_s = 2.1073e-9, YHe = 0.245425),
+    "Planck2018EE+SN"     => (h = 0.6749,  Omega_m = 0.3134, Omega_b = 0.04919537,  n_s = 0.96654, A_s = 2.1020e-9, YHe = 0.245411),
+    "Planck2018EE+BAO+SN" => (h = 0.67742, Omega_m = 0.3099, Omega_b = 0.048891054, n_s = 0.96822, A_s = 2.1064e-9, YHe = 0.245421),
+)
+
+"""
+    music_cosmology(name="Planck2018EE+BAO+SN"; normalization=:A_s) -> NamedTuple
+
+Keyword arguments for one of MUSIC2's built-in Planck-2018 parameter sets
+(`"Planck2018EE"`, `"Planck2018EE+BAO"`, `"Planck2018EE+SN"`, `"Planck2018EE+BAO+SN"`),
+to splat into a [`MusicSpec`](@ref):
+
+    MusicSpec(; music_cosmology("Planck2018EE+BAO")..., boxlength = 100.0, levelmin = 7)
+
+`normalization=:A_s` (default) normalises by the set's A_s (`sigma_8 = nothing`) and
+selects `transfer = "CLASS"` (A_s only means something for CLASS's primordially
+normalised T(k)); pass `normalization = 0.81` (a number) to normalise by σ₈ instead
+(then `transfer = "eisenstein"`; override `transfer` after the splat as needed). Ω_Λ is set flat
+(1 − Ω_m); neutrinos are MUSIC2's (0.06, 0, 0) eV with N_ur = 2.046, Tcmb = 2.7255 K.
+"""
+function music_cosmology(name::AbstractString = "Planck2018EE+BAO+SN"; normalization = :A_s)
+    p = get(_MUSIC2_PARAMETER_SETS, String(name)) do
+        error("music_cosmology: unknown set $(repr(name)); valid: $(join(sort!(collect(keys(_MUSIC2_PARAMETER_SETS))), ", "))")
+    end
+    s8, As = normalization === :A_s ? (nothing, p.A_s) :
+             normalization isa Real ? (Float64(normalization), nothing) :
+             error("music_cosmology: normalization must be :A_s or a σ₈ value")
+    return (; Omega_m = p.Omega_m, Omega_L = 1 - p.Omega_m, Omega_b = p.Omega_b,
+            H0 = 100 * p.h, nspec = p.n_s, sigma_8 = s8, A_s = As, k_p = 0.05,
+            w_0 = -1.0, w_a = 0.0, m_nu = (0.06, 0.0, 0.0), N_ur = 2.046,
+            YHe = p.YHe, Tcmb = 2.7255,
+            transfer = normalization === :A_s ? "CLASS" : "eisenstein")
+end
+
+const _PANPHASIA_RE = r"^\[Panph1,L(\d+),\((\d+),(\d+),(\d+)\),S(\d+),CH(-?\d+),([^\]\s,]+)\]$"
+
+"""
+    panphasia_descriptor(; level, origin=(0,0,0), side=1, name, check=-999) -> String
+
+Build a PANPHASIA phase descriptor `"[Panph1,L<level>,(x,y,z),S<side>,CH<check>,<name>]"`.
+`level`/`origin`/`side` select a cube of `side` cells at octree level `level` (so the
+cube is `side/2^level` of the full PANPHASIA volume). `check=-999` disables the
+checksum (fine for a NEW realization); a published descriptor (e.g. EAGLE, Auriga)
+carries its real checksum — copy those verbatim to reproduce the published phases.
+"""
+function panphasia_descriptor(; level::Integer, origin::NTuple{3,<:Integer} = (0, 0, 0),
+                              side::Integer = 1, name::AbstractString, check::Integer = -999)
+    0 <= level <= 62 || error("panphasia_descriptor: level must be in 0:62")
+    side >= 1 || error("panphasia_descriptor: side must be ≥ 1")
+    all(o -> 0 <= o < (Int128(1) << level), origin) || error("panphasia_descriptor: origin outside level-$level octree")
+    occursin(r"^[^\]\s,]+$", name) || error("panphasia_descriptor: name must have no spaces, commas or ']'")
+    return "[Panph1,L$(level),($(origin[1]),$(origin[2]),$(origin[3])),S$(side),CH$(check),$(name)]"
+end
+
+"""
+    parse_panphasia_descriptor(d) -> NamedTuple
+
+Split a PANPHASIA descriptor into `(; level, origin, side, check, name)`; errors on a
+malformed string (MUSIC's Fortran parser would otherwise abort the process).
+"""
+function parse_panphasia_descriptor(d::AbstractString)
+    m = match(_PANPHASIA_RE, strip(d))
+    m === nothing && error("malformed PANPHASIA descriptor $(repr(d)); expected " *
+                           "\"[Panph1,L<lev>,(x,y,z),S<side>,CH<check>,<name>]\"")
+    return (; level = parse(Int, m[1]), origin = parse.(Int, (m[2], m[3], m[4])),
+            side = parse(Int, m[5]), check = parse(Int, m[6]), name = String(m[7]))
+end
+
+"""
+    validate(spec::MusicSpec) -> spec
+
+Check combinations MUSIC would reject late (or silently mis-handle): exactly one
+power-spectrum normalisation, a well-formed PANPHASIA descriptor, no `noise_files`
+with PANPHASIA. Called by [`write_config`](@ref).
+"""
+function validate(spec::MusicSpec)
+    (spec.sigma_8 === nothing) == (spec.A_s === nothing) &&
+        error("MusicSpec: give exactly one of sigma_8 / A_s (the other = nothing)")
+    spec.A_s !== nothing && lowercase(spec.transfer) != "class" &&
+        error("MusicSpec: A_s normalisation needs transfer = \"CLASS\" (only CLASS returns a " *
+              "primordially-normalised T(k); with $(spec.transfer) MUSIC would normalise by σ₈ = -1)")
+    spec.rng in (:music, :panphasia) || error("MusicSpec: rng must be :music or :panphasia (got $(spec.rng))")
+    if spec.rng === :panphasia
+        isempty(spec.panphasia_descriptor) && error("MusicSpec: rng = :panphasia needs panphasia_descriptor")
+        parse_panphasia_descriptor(spec.panphasia_descriptor)
+        isempty(spec.noise_files) || error("MusicSpec: noise_files are a :music-RNG inlet; they conflict with rng = :panphasia")
+        (spec.coarse_ngenic || spec.grafic_sign) && error("MusicSpec: coarse_ngenic/grafic_sign apply to rng = :music only")
+    end
+    _output_format(spec.format); _poisson_solver(spec.poisson_solver)
+    return spec
 end
 
 # ── staggered zoom-level planning (bounded-memory nesting) ───────────────────
@@ -233,6 +373,7 @@ Write a MUSIC `.conf` for `spec` to `path`. `filename` overrides the output name
 """
 function write_config(spec::MusicSpec, path::AbstractString; filename::AbstractString = spec.filename,
                       numthreads::Union{Nothing,Integer} = nothing)
+    validate(spec)
     iszoom = spec.levelmax > spec.levelmin
     fmt = _output_format(spec.format)
     open(path, "w") do io
@@ -280,8 +421,23 @@ function write_config(spec::MusicSpec, path::AbstractString; filename::AbstractS
         println(io, "Omega_L      = ", spec.Omega_L)
         println(io, "Omega_b      = ", spec.Omega_b)
         println(io, "H0           = ", spec.H0)
-        println(io, "sigma_8      = ", spec.sigma_8)
+        spec.sigma_8 !== nothing && println(io, "sigma_8      = ", spec.sigma_8)
+        if spec.A_s !== nothing
+            println(io, "A_s          = ", spec.A_s)
+            println(io, "k_p          = ", spec.k_p)
+        end
+        # MUSIC2 reads `n_s` (cosmology map) but constraints.cc still reads `nspec`
+        println(io, "n_s          = ", spec.nspec)
         println(io, "nspec        = ", spec.nspec)
+        println(io, "w_0          = ", spec.w_0)
+        println(io, "w_a          = ", spec.w_a)
+        if spec.m_nu !== nothing
+            for i in 1:3
+                println(io, "m_nu", i, "        = ", spec.m_nu[i])
+            end
+        end
+        spec.N_ur !== nothing && println(io, "N_ur         = ", spec.N_ur)
+        spec.YHe !== nothing && println(io, "YHe          = ", spec.YHe)
         println(io, "transfer     = ", spec.transfer)
         println(io, "Tcmb         = ", spec.Tcmb)
         # radiation-aware growth/back-scaling: music20 drops Ω_r unless told otherwise
@@ -289,12 +445,19 @@ function write_config(spec::MusicSpec, path::AbstractString; filename::AbstractS
         spec.ztarget != 0.0 && println(io, "ztarget      = ", spec.ztarget)
         println(io)
         println(io, "[random]")
-        # one seed per noise level over the full range MUSIC may draw on
-        for L in spec.levelmin:max(spec.levelmax, spec.levelmin_TF)
-            if haskey(spec.noise_files, L)
-                println(io, "seed[", L, "]      = ", spec.noise_files[L])
-            else
-                println(io, "seed[", L, "]      = ", spec.seed)
+        if spec.rng === :panphasia
+            println(io, "generator    = PANPHASIA")
+            println(io, "descriptor   = ", strip(spec.panphasia_descriptor))
+        else
+            spec.coarse_ngenic && println(io, "coarse_ngenic = yes")
+            spec.grafic_sign && println(io, "grafic_sign  = yes")
+            # one seed per noise level over the full range MUSIC may draw on
+            for L in spec.levelmin:max(spec.levelmax, spec.levelmin_TF)
+                if haskey(spec.noise_files, L)
+                    println(io, "seed[", L, "]      = ", spec.noise_files[L])
+                else
+                    println(io, "seed[", L, "]      = ", spec.seed)
+                end
             end
         end
         println(io)
@@ -302,12 +465,13 @@ function write_config(spec::MusicSpec, path::AbstractString; filename::AbstractS
         println(io, "format       = ", fmt)
         println(io, "filename     = ", filename)
         fmt == "grafic2" && println(io, "ramses_nml   = yes")
+        fmt == "gamer2" && println(io, "parfilename  = ", spec.parfilename)
         println(io)
         println(io, "[poisson]")
         psolver = _poisson_solver(spec.poisson_solver)
         !isempty(psolver) && println(io, "solver       = ", psolver)
         spec.poisson_solver === :fft && println(io, "kspace       = yes")
-        spec.poisson_solver in (:multigrid, :ka_poisson) && println(io, "kspace       = no")
+        spec.poisson_solver === :multigrid && println(io, "kspace       = no")
         println(io, "accuracy     = 1e-5")
         println(io, "pre_smooth   = 3")
         println(io, "post_smooth  = 3")
@@ -365,6 +529,12 @@ return raises with [`last_error`](@ref).
 """
 function generate(spec::MusicSpec; workdir::AbstractString = mktempdir(), check::Bool = true,
                   threads::Integer = default_threads())
+    validate(spec)
+    if spec.rng === :panphasia && !has_feature("PANPHASIA")
+        error("MusicSpec has rng = :panphasia but the loaded MUSIC library ($(libpath())) " *
+              "was built without PANPHASIA (features: $(join(features(), ",")) ). " *
+              "Rebuild with `bash music/deps/build_music_linux.sh` (PANPHASIA is on by default).")
+    end
     mkpath(workdir)
     nt = set_threads!(threads)                       # OMP_NUM_THREADS (CLASS/FFTW) + runtime
     conf = joinpath(workdir, "music.conf")

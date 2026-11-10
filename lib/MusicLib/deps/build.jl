@@ -6,16 +6,16 @@
 const MUSICLIB_SRC = @__DIR__
 # Music.jl/lib/MusicLib/deps → up 4 → Projects/, then music/
 const MUSIC = normpath(joinpath(MUSICLIB_SRC, "..", "..", "..", "..", "music"))
-const SCRIPT = joinpath(MUSIC, "deps", "build_music_darwin.sh")
+const SCRIPT = joinpath(MUSIC, "deps", Sys.isapple() ? "build_music_darwin.sh" : "build_music_linux.sh")
 const LIB = joinpath(MUSIC, "build", Sys.isapple() ? "libmusic_capi.dylib" : "libmusic_capi.so")
 
 if haskey(ENV, "MUSIC_LIB")
     @info "MusicLib: MUSIC_LIB is set, skipping native build" lib = ENV["MUSIC_LIB"]
 elseif !isfile(SCRIPT)
     @warn "MusicLib: no MUSIC checkout / build script found; skipping native build. " *
-          "Clone https://bitbucket.org/ohahn/music (music20) to $MUSIC, or set ENV[\"MUSIC_LIB\"]." script = SCRIPT
-elseif !Sys.isapple()
-    @warn "MusicLib: build_music_darwin.sh targets macOS; build libmusic_capi manually on this platform." script = SCRIPT
+          "Clone https://github.com/yipihey/music (branch music2 = MUSIC2 + C-ABI shim) to $MUSIC, or set ENV[\"MUSIC_LIB\"]." script = SCRIPT
+elseif !(Sys.isapple() || Sys.islinux())
+    @warn "MusicLib: no MUSIC build script for this platform; build libmusic_capi manually." script = SCRIPT
 else
     try
         run(`bash $SCRIPT $MUSIC`)

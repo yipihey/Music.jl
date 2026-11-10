@@ -1,11 +1,12 @@
 # Music.jl
 
 Julia bindings to **MUSIC** (Oliver Hahn's cosmological initial-conditions
-generator, the [`music20`](https://bitbucket.org/ohahn/music/src/music20/) branch),
+generator — **MUSIC2**, [cosmo-sims/MUSIC2](https://github.com/cosmo-sims/MUSIC2), via the
+`music2` branch of [yipihey/music](https://github.com/yipihey/music) which adds the C-ABI shim),
 in the same library style as the other codes in the EnzoNG.jl unified multi-code
 framework (Enzo / RAMSES / Arepo over `CodeBridge`).
 
-MUSIC is wrapped as a **C-ABI shared library** (`libmusic_capi.dylib`, built from a
+MUSIC is wrapped as a **C-ABI shared library** (`libmusic_capi.{so,dylib}`, built from a
 thin `extern "C"` shim added to the MUSIC tree) and driven in-process from Julia via
 `CodeBridge`'s `@xcall`. This lets a single typed `MusicSpec` "problem setup"
 generate cosmological (zoom-in) initial conditions for **all three** target codes —
@@ -23,16 +24,18 @@ lib/MusicLib/            the Julia wrapper package (mirrors ArepoLib / RamsesLib
 
 ## Build
 
-From a sibling [`music`](https://bitbucket.org/ohahn/music) checkout
-(`/Users/tabel/Projects/music`, `music20` branch, with the C-ABI shim):
+From a sibling `music` checkout (`~/Projects/music`, branch `music2` = MUSIC2 HEAD +
+the C-ABI shim; upstream tracked as remote `upstream`):
 
 ```sh
-bash music/deps/build_music_darwin.sh        # → music/build/libmusic_capi.dylib
+bash music/deps/build_music_linux.sh         # → music/build/libmusic_capi.so  (CLASS + PANPHASIA)
+bash music/deps/build_music_darwin.sh        # → music/build/libmusic_capi.dylib (no CLASS/PANPHASIA by default)
 ```
 
-The build disables CLASS (network FetchContent) and PANPHASIA (Fortran); the
-built-in Eisenstein&Hu transfer function and MUSIC RNG cover cosmological zoom ICs.
-Set `ENV["MUSIC_LIB"]` to point at a prebuilt library.
+The Linux build enables CLASS (fetched once via CMake FetchContent) and PANPHASIA
+(gfortran; `MUSIC_PANPHASIA=OFF` disables it) and writes `libmusic_capi.buildinfo`.
+`MusicLib.features()` reports what the loaded library has (`["PANPHASIA","CLASS","HDF5"]`),
+`MusicLib.build_info()` the build record. Set `ENV["MUSIC_LIB"]` to use a prebuilt library.
 
 ## Use
 
@@ -54,6 +57,35 @@ generate(zspec)
 generate(MusicSpec(boxlength = 20.0, levelmin = 6, format = :arepo,
                    filename = "ics.hdf5"))
 ```
+
+## PANPHASIA phases and MUSIC2 cosmology
+
+```julia
+using MusicLib
+
+# EAGLE's published PANPHASIA phases — the same field any PANPHASIA-capable code makes
+eagle = "[Panph1,L16,(31250,23438,39063),S12,CH1050187043,EAGLE_L0100_VOL1]"
+spec = MusicSpec(; music_cosmology("Planck2018EE+BAO+SN")...,   # A_s-normalised, CLASS T(k)
+                 boxlength = 100.0, zstart = 127.0, levelmin = 7,
+                 rng = :panphasia, panphasia_descriptor = eagle, format = :ramses)
+generate(spec)
+
+# a fresh realization (checksum disabled)
+panphasia_descriptor(level = 10, origin = (0, 0, 0), side = 1, name = "MY_BOX")
+```
+
+PANPHASIA phases are fixed by the descriptor, independent of resolution, zoom layout and
+code — use them to reproduce published volumes or to share one realization across ICs
+generators. Within MUSIC alone, the native `rng = :music` with a fixed seed is about as
+resolution-consistent on large scales (both ≈0.99 on |k| ≤ 8 k_f between 64³ and 128³);
+what PANPHASIA adds is that its phases are published and portable.
+
+`music_cosmology(name; normalization = :A_s | σ₈)` returns MUSIC2's Planck-2018 sets as
+explicit `MusicSpec` keywords (MUSIC2's own `ParameterSet` key is NOT used: main.cc and
+the output plugins still read `Omega_m`/`H0`/… from the config directly). New
+`MusicSpec` fields: `A_s`/`k_p` (A_s requires `transfer = "CLASS"`), `w_0`/`w_a`, `m_nu`,
+`N_ur`, `YHe`, `rng`, `panphasia_descriptor`, `coarse_ngenic`, `grafic_sign`, and formats
+`:swift`, `:gamer2` (+ `parfilename`), `:tipsy`, `:generic`, `:gadget2_2c`.
 
 ## Shared white-noise phases
 

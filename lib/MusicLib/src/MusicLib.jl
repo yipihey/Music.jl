@@ -2,9 +2,10 @@
     MusicLib
 
 Low-level Julia bindings to MUSIC (Oliver Hahn's cosmological initial-conditions
-generator, the `music20` branch) through its C-ABI shared library
-`libmusic_capi.dylib` (built from `music/src/music_capi.{hh,cc}` +
-`music/deps/build_music_darwin.sh`).
+generator — MUSIC2, github.com/cosmo-sims/MUSIC2, via the `music2` branch of the
+yipihey/music fork that adds the C-ABI shim) through its C-ABI shared library
+`libmusic_capi.{so,dylib}` (built from `music/src/music_capi.{hh,cc}` +
+`music/deps/build_music_{linux,darwin}.sh`).
 
 Structurally mirrors `ArepoLib` / `RamsesLib`: a `CodeBridge.Bridge` over one
 `LazyLib` (path via `ENV["MUSIC_LIB"]` or a sibling `music/build` default), the
@@ -26,6 +27,7 @@ the `:remote` worker is available for running several codes in one session.
 
 Build the library with (from a sibling `music` checkout):
 
+    bash music/deps/build_music_linux.sh         # → music/build/libmusic_capi.so (PANPHASIA+CLASS)
     bash music/deps/build_music_darwin.sh        # → music/build/libmusic_capi.dylib
 
 or run `Pkg.build("MusicLib")`, which does this best-effort.
@@ -40,7 +42,9 @@ export MusicSpec, generate, write_config, available, libpath,
        real_bytes, check_precision, last_error, version,
        write_music_noise, read_music_noise, mirror_noise,
        zoom_plan, region_bbox_dims, staggered_padding, effective_padding,
-       default_threads, set_threads!
+       default_threads, set_threads!,
+       features, has_feature, build_info,
+       music_cosmology, panphasia_descriptor, parse_panphasia_descriptor
 
 # ── Runtime library location + lazy dlopen (CodeBridge.LazyLib) ───────────────
 
@@ -53,7 +57,7 @@ const BRIDGE = CodeBridge.Bridge(:music, @__MODULE__;
         env = "MUSIC_LIB",
         # @__DIR__ = Music.jl/lib/MusicLib/src → up 4 → Projects/, then music/build/<lib>
         default = normpath(joinpath(@__DIR__, "..", "..", "..", "..", "music", "build", libname())),
-        hint = "Build it with `bash music/deps/build_music_darwin.sh`, or set ENV[\"MUSIC_LIB\"].")),
+        hint = "Build it with `bash music/deps/build_music_linux.sh` (or _darwin.sh), or set ENV[\"MUSIC_LIB\"].")),
     manifest_files = [joinpath(@__DIR__, "MusicLib.jl")],
     contract_seed = "music-bridge-contract-v1")
 
@@ -101,6 +105,45 @@ function check_precision(; expect::Integer = 8)
     nb == expect || error("MUSIC built with $(nb)-byte real_t; MusicLib assumes $expect. " *
                           "Rebuild with -DCODE_PRECISION=DOUBLE or set `expect`.")
     return nb
+end
+
+"""
+    features() -> Vector{String}
+
+Optional features compiled into the loaded MUSIC library, e.g. `["PANPHASIA","CLASS","HDF5"]`
+(the C-ABI `music_features`, MUSIC2 shim ≥ 2.0b). A pre-2.0b library lacks the entry;
+then this returns `String[]` (treat as "unknown / none"). Reads the on-disk library
+directly, so it also works while the `:remote` worker transport is connected.
+"""
+function features()
+    available() || return String[]
+    h = Libdl.dlopen(libpath(); throw_error = false)
+    h === nothing && return String[]
+    fp = Libdl.dlsym(h, :music_features; throw_error = false)
+    fp === nothing && return String[]
+    s = unsafe_string(ccall(fp, Cstring, ()))
+    return isempty(s) ? String[] : String.(split(s, ','))
+end
+
+"True when the loaded MUSIC library was compiled with `name` (e.g. `\"PANPHASIA\"`)."
+has_feature(name) = uppercase(String(name)) in features()
+
+"""
+    build_info() -> Dict{String,String}
+
+The `libmusic_capi.buildinfo` record written next to the library by
+`deps/build_music_linux.sh` (source commit, PANPHASIA/CLASS switches, build time);
+empty if absent. Put this in run provenance alongside the `MusicSpec`.
+"""
+function build_info()
+    f = splitext(libpath())[1] * ".buildinfo"
+    d = Dict{String,String}()
+    isfile(f) || return d
+    for ln in eachline(f)
+        k, v = split(ln, '='; limit = 2) .|> strip
+        d[String(k)] = String(v)
+    end
+    return d
 end
 
 include("ic.jl")
