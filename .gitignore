@@ -1,2 +1,6 @@
 Manifest.toml
 .DS_Store
+# MUSIC scratch products (written to the CWD of the process running MUSIC)
+wnoise_*.bin
+input_powerspec.txt
+input_class_parameters.ini
