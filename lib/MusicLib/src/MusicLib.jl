@@ -80,6 +80,23 @@ one worker-marshallable entry (Cstring in, Cint out).
 music_generate(conffile::AbstractString) =
     @xcall(:music_generate, Cint, (Cstring,), conffile)
 
+"""
+    music_generate_in(conffile, workdir) -> Int
+
+[`music_generate`](@ref) with the MUSIC process's working directory set to `workdir`
+for the call (so MUSIC's scratch files land there, also under the `:remote` worker).
+"""
+music_generate_in(conffile::AbstractString, workdir::AbstractString) =
+    @xcall(:music_generate_in, Cint, (Cstring, Cstring), conffile, abspath(workdir))
+
+"True when the on-disk MUSIC library exports `sym` (feature-probe older builds)."
+function _has_symbol(sym::Symbol)
+    available() || return false
+    h = Libdl.dlopen(libpath(); throw_error = false)
+    h === nothing && return false
+    return Libdl.dlsym(h, sym; throw_error = false) !== nothing
+end
+
 "Human-readable message for the most recent failed [`music_generate`](@ref) (local diagnostics)."
 last_error() = unsafe_string(@xcall(:music_last_error, Cstring, ()))
 
@@ -117,10 +134,8 @@ directly, so it also works while the `:remote` worker transport is connected.
 """
 function features()
     available() || return String[]
-    h = Libdl.dlopen(libpath(); throw_error = false)
-    h === nothing && return String[]
-    fp = Libdl.dlsym(h, :music_features; throw_error = false)
-    fp === nothing && return String[]
+    _has_symbol(:music_features) || return String[]
+    fp = Libdl.dlsym(Libdl.dlopen(libpath()), :music_features)
     s = unsafe_string(ccall(fp, Cstring, ()))
     return isempty(s) ? String[] : String.(split(s, ','))
 end

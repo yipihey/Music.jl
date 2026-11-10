@@ -541,8 +541,15 @@ function generate(spec::MusicSpec; workdir::AbstractString = mktempdir(), check:
     out  = joinpath(workdir, spec.filename)
     # [execution] NumThreads is MUSIC's own thread control (it ignores OMP_NUM_THREADS)
     write_config(spec, conf; filename = out, numthreads = nt)
-    rc = cd(workdir) do
-        music_generate(conf)
+    # MUSIC writes its scratch products (wnoise_*.bin, input_powerspec.txt, logs) to
+    # the CWD of the process that RUNS it. A client-side cd() does not reach a :remote
+    # worker, so prefer music_generate_in (chdir inside the library; shim ≥ 2.0b).
+    rc = if _has_symbol(:music_generate_in)
+        music_generate_in(conf, workdir)
+    else
+        BRIDGE.conn !== nothing && @warn "MUSIC library predates music_generate_in: " *
+            "the :remote worker will write wnoise_*.bin into its own CWD"
+        cd(() -> music_generate(conf), workdir)
     end
     if check && rc != 0
         error("MUSIC failed (rc=$rc) for format $(spec.format): ", last_error())

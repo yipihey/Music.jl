@@ -162,6 +162,18 @@ end
             @test !isempty(ML.version())
         end
 
+        @testset "scratch files land in workdir (music_generate_in)" begin
+            @test ML._has_symbol(:music_generate_in)
+            here = pwd(); before = Set(readdir(here))
+            wd = mktempdir()
+            r = ML.generate(MusicSpec(boxlength = 20.0, levelmin = 5, format = :enzo,
+                                      filename = "ic_cwd"); workdir = wd)
+            @test r.rc == 0
+            @test pwd() == here                                   # CWD restored
+            @test Set(readdir(here)) == before                    # nothing leaked into CWD
+            @test any(startswith("wnoise_"), readdir(wd))         # …it went to workdir
+        end
+
         @testset "MUSIC2 features + build info" begin
             fs = ML.features()
             @info "MUSIC library features" fs ML.build_info()
