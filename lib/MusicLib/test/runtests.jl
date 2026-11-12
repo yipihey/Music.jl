@@ -47,8 +47,8 @@ end
         s = read(p, String)
         @test occursin("format       = grafic2", s)
         @test occursin("ramses_nml   = yes", s)
-        @test occursin("ref_center   = 0.5, 0.5, 0.5", s)
-        @test occursin("ref_extent   = 0.1, 0.1, 0.1", s)
+        @test occursin("ref_center   = 0.5,0.5,0.5", s)
+        @test occursin("ref_extent   = 0.1,0.1,0.1", s)
         @test occursin("seed[9]", s)                   # seeds span to levelmax
         rm(p; force = true)
     end

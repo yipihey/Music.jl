@@ -400,15 +400,18 @@ function write_config(spec::MusicSpec, path::AbstractString; filename::AbstractS
                 println(io, "region       = ", _region_name(spec.region))
                 println(io, "region_point_file = ", abspath(spec.region_point_file))
                 if spec.region_point_shift !== nothing
-                    println(io, "region_point_shift = ", join(spec.region_point_shift, ", "))
+                    println(io, "region_point_shift = ", join(spec.region_point_shift, ","))
                     println(io, "region_point_levelmin = ", spec.region_point_levelmin)
                 end
                 # multibox sizes its finest box at this level
                 spec.region === :multibox && println(io, "region_point_level = ", spec.levelmax)
             else
                 spec.region !== :box && println(io, "region       = ", _region_name(spec.region))
-                println(io, "ref_center   = ", join(spec.ref_center, ", "))
-                println(io, "ref_extent   = ", join(spec.ref_extent, ", "))
+                # no blanks inside triples: MUSIC2's region parser (before the 2026-11
+                # erase-remove fix) duplicated the string tail when stripping blanks,
+                # so "0.5, 0.5, 0.1631" was read as 0.163131
+                println(io, "ref_center   = ", join(spec.ref_center, ","))
+                println(io, "ref_extent   = ", join(spec.ref_extent, ","))
             end
         end
         println(io, "align_top    = ", spec.align_top ? "yes" : "no")
